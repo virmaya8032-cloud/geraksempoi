@@ -1,0 +1,90 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Admin = akaun Google yang disahkan (log masuk melalui butang Admin dalam app)
+    function isAdmin() {
+      return request.auth != null
+        && request.auth.token.email == 'admin@example.com'
+        && request.auth.token.email_verified == true;
+    }
+    function nowMs() { return request.time.toMillis(); }
+    function isNum(v) { return v is int || v is float; }
+
+    // Laporan trafik: semua boleh baca, lapor & undi. Padam hanya bila tamat / ditolak 3 kali / admin.
+    match /reports/{id} {
+      allow read: if true;
+      allow create: if request.resource.data.keys().hasOnly(['type','lat','lng','createdAt','expiresAt','confirm','deny'])
+        && request.resource.data.type in ['kemalangan','tutup','sesak','lubang','banjir','roadblock']
+        && isNum(request.resource.data.lat) && isNum(request.resource.data.lng)
+        && isNum(request.resource.data.createdAt)
+        && isNum(request.resource.data.expiresAt)
+        && request.resource.data.expiresAt <= nowMs() + 2 * 3600 * 1000
+        && request.resource.data.confirm == 0 && request.resource.data.deny == 0;
+      allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(['confirm','deny','expiresAt'])
+        && request.resource.data.confirm in [resource.data.confirm, resource.data.confirm + 1]
+        && request.resource.data.deny in [resource.data.deny, resource.data.deny + 1]
+        && isNum(request.resource.data.expiresAt)
+        && request.resource.data.expiresAt <= nowMs() + 2 * 3600 * 1000;
+      allow delete: if isAdmin()
+        || resource.data.expiresAt < nowMs()
+        || resource.data.deny >= 3;
+    }
+
+    // Kamera AES: semua boleh baca, hanya admin boleh tambah/padam
+    match /cameras/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Maklum balas: semua boleh hantar, hanya admin boleh baca (ada e-mel pengguna)
+    match /feedback/{id} {
+      allow create: if request.resource.data.keys().hasOnly(['text','name','email','createdAt'])
+        && request.resource.data.text is string
+        && request.resource.data.text.size() > 0 && request.resource.data.text.size() <= 2000
+        && request.resource.data.name is string && request.resource.data.name.size() <= 100
+        && request.resource.data.email is string && request.resource.data.email.size() <= 200
+        && isNum(request.resource.data.createdAt);
+      allow read, update, delete: if isAdmin();
+    }
+
+    // Papan pendahulu (baharu): setiap telefon ada log masuk tanpa nama sendiri.
+    // Hanya pemilik boleh tulis rekodnya; mata/km/laporan hanya boleh naik sedikit setiap 10 saat.
+    match /players/{uid} {
+      allow read: if true;
+      function okShape() {
+        let d = request.resource.data;
+        return d.keys().hasOnly(['name','points','km','kmToday','day','reports','ts'])
+          && d.name is string && d.name.size() <= 40
+          && d.points is int && d.km is int && d.reports is int
+          && isNum(d.kmToday) && d.kmToday >= 0 && d.kmToday <= 2000
+          && d.day is string && d.day.size() <= 12
+          && d.ts == request.time;
+      }
+      allow create: if request.auth != null && request.auth.uid == uid && okShape()
+        && request.resource.data.points >= 0 && request.resource.data.points <= 200
+        && request.resource.data.km >= 0 && request.resource.data.km <= 500
+        && request.resource.data.reports >= 0 && request.resource.data.reports <= 20;
+      allow update: if request.auth != null && request.auth.uid == uid && okShape()
+        && request.time > resource.data.ts + duration.value(10, 's')
+        && request.resource.data.points >= resource.data.points
+        && request.resource.data.points <= resource.data.points + 30
+        && request.resource.data.km >= resource.data.km
+        && request.resource.data.km <= resource.data.km + 10
+        && request.resource.data.reports >= resource.data.reports
+        && request.resource.data.reports <= resource.data.reports + 3;
+      allow delete: if isAdmin() || (request.auth != null && request.auth.uid == uid);
+    }
+
+    // Papan pendahulu lama: arkib, baca sahaja
+    match /users/{uid} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Selain di atas: tolak semua
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
